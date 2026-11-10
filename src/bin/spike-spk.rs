@@ -17,6 +17,39 @@ struct Args {
     command: Commands,
 }
 
+/// The update to operate on, and how to open it.
+#[derive(Debug, clap::Args)]
+struct UpdateArgs {
+    /// The update to open.
+    ///
+    /// This can be the path to a single .spk file, the path to a directory
+    /// containing the split update files (.spk.OOX.00{1,2,...}),
+    /// or the path to the first of the spilt update files (.spk.OON.000).
+    path: PathBuf,
+
+    /// Key file used to unlock LUKS2 encrypted updates (Spike 3).
+    ///
+    /// Tried as a keyslot passphrase first, then as the raw volume key.
+    #[arg(short, long, name = "KEY_FILE")]
+    key_file: Option<PathBuf>,
+}
+
+impl UpdateArgs {
+    fn open(&self) -> anyhow::Result<spike_spk::SPKFile<'static>> {
+        let key = self
+            .key_file
+            .as_deref()
+            .map(std::fs::read)
+            .transpose()
+            .map_err(|err| anyhow::anyhow!("Failed to read key file: {err}"))?;
+
+        Ok(spike_spk::SPKFile::open_with_key(
+            &self.path,
+            key.as_deref(),
+        )?)
+    }
+}
+
 trait Command {
     fn run(&self) -> anyhow::Result<()>;
 }
@@ -40,29 +73,21 @@ impl Command for Commands {
 
 #[derive(Debug, clap::Args)]
 struct VerifyCommand {
-    /// The path to the SPK file to verify.
-    ///
-    /// The path can be the path to a single .spk file, the path to a directory
-    /// containing the split update files (.spk.OOX.00{1,2,...}),
-    /// or the path to the first of the spilt update files (.spk.OON.000).
-    path: PathBuf,
+    #[command(flatten)]
+    update: UpdateArgs,
 }
 
 impl Command for VerifyCommand {
     fn run(&self) -> anyhow::Result<()> {
-        let mut file = spike_spk::SPKFile::open(&self.path)?;
+        let mut file = self.update.open()?;
         spike_spk::verify::verify(&mut file)
     }
 }
 
 #[derive(Debug, clap::Args)]
 struct ExtractCommand {
-    /// The path to the SPK file to extract.
-    ///
-    /// The path can be the path to a single .spk file, the path to a directory
-    /// containing the split update files (.spk.OOX.00{1,2,...}),
-    /// or the path to the first of the spilt update files (.spk.OON.000).
-    path: PathBuf,
+    #[command(flatten)]
+    update: UpdateArgs,
 
     /// The directory to extract the files to.
     ///
@@ -82,8 +107,8 @@ fn file_name_prefix(path: &Path) -> Option<&OsStr> {
 
 impl Command for ExtractCommand {
     fn run(&self) -> anyhow::Result<()> {
-        let path = std::path::absolute(&self.path)?;
-        let mut file = spike_spk::SPKFile::open(&path)?;
+        let path = std::path::absolute(&self.update.path)?;
+        let mut file = self.update.open()?;
 
         let prefix = file_name_prefix(&path).ok_or_else(|| {
             anyhow::anyhow!(

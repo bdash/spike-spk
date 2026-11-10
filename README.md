@@ -1,13 +1,14 @@
 # Extract software update packages for Stern pinball machines
 
-[Stern pinball machines](https://www.sternpinball.com/) based on Spike 2 have
-their software updates packaged as .spk files. These are downloaded over the
-air by Internet-connected machines or may be manually installed by the owner by
-copying them to a flash drive that is then inserted into a USB slot on the
-MPU's motherboard.
+[Stern pinball machines](https://www.sternpinball.com/) based on Spike 2 and
+Spike 3 have their software updates packaged as .spk files. These are
+downloaded over the air by Internet-connected machines or may be manually
+installed by the owner by copying them to a flash drive that is then inserted
+into a USB slot on the MPU's motherboard.
 
-This tool can parse, validate, and extract these update packages. It supports both
-single file and split update formats.
+This tool can parse, validate, and extract these update packages. It supports
+single file and split update formats, including the encrypted split updates
+used by Spike 3.
 
 # Usage
 
@@ -23,7 +24,7 @@ total 5653080
 Verify the contents of the update:
 
 ```
-$ stern-spk verify ~/Downloads/jurassic_park_le-1_15_0.spk
+$ spike-spk verify ~/Downloads/jurassic_park_le-1_15_0.spk
 Package: spike
 Version: 2.7.0
 /bin/chattr.e2fsprogs                                        mode=100755 size=       7820  md5: ✔  hmac: ✔
@@ -41,7 +42,7 @@ Version: 2.7.0
 Extract the files from the update:
 
 ```
-$ stern-spk extract ~/Downloads/jurassic_park_le-1_15_0.spk
+$ spike-spk extract ~/Downloads/jurassic_park_le-1_15_0.spk
 Verifying contents of file... done!
 
 
@@ -62,6 +63,17 @@ Extracting package jurassic_park_le to /Users/mrowe/Downloads/jurassic_park_le-1
 Verification takes 5-10 seconds, depending on the size of the update file.
 Extraction takes a few seconds longer since it verifies the files before writing
 them to disk.
+
+## Spike 3 updates
+
+Spike 3 split updates are encrypted. Opening them requires the LUKS key file
+for the update, provided via `--key-file` (or `-k`):
+
+```
+$ spike-spk verify --key-file spike3-luks-update.key ~/Downloads/star_wars_2025_pro-0_98_0_spike3.spk
+```
+
+Obtaining the key file is left as an exercise for the reader.
 
 # The format
 
@@ -132,6 +144,21 @@ split.
 
 The Spike 2 system software uses `affuse` to present the chunks of the SquashFS
 file as a single logical file that is in then mounted via SquashFS.
+
+## Spike 3 split update format
+
+Spike 3 split updates use the same naming scheme, but rather than SquashFS the
+concatenated parts form a [LUKS2](https://gitlab.com/cryptsetup/LUKS2-docs)
+encrypted container. The container holds an ext4 file system, and the .spk file
+sits at the root of that file system.
+
+The containers seen so far use a single PBKDF2-SHA256 keyslot, with the data
+encrypted using `aes-xts-plain64` in 4096-byte sectors. The IV for each sector
+is its offset in 512-byte units rather than its 4096-byte sector number (that
+is, dm-crypt's `iv_large_sectors` option is not in effect).
+
+The .spk files within use the same single file update format described above.
+Packages for Spike 3 have a partition type of 4 in their `SIDX` chunk.
 
 # Additional information
 

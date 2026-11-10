@@ -141,18 +141,23 @@ impl<'a> SPKFile<'a> {
     }
 
     pub fn open(path: &Path) -> Result<Self, OpenError> {
+        Self::open_with_key(path, None)
+    }
+
+    /// Opens an SPK file, using `key` to decrypt it if it is wrapped in a LUKS2 container.
+    pub fn open_with_key(path: &Path, key: Option<&[u8]>) -> Result<Self, OpenError> {
         if std::fs::metadata(path)?.is_dir() {
             let paths = glob::glob(&format!("{}/*.000", path.display()))?;
             let paths: Vec<_> = paths.filter_map(Result::ok).collect();
             if paths.len() != 1 {
                 Err(OpenError::DirectoryDoesNotContainSplitSPK)?;
             }
-            return Self::open_split_squashed(&paths[0]);
+            return Self::open_split_squashed(&paths[0], key);
         }
 
         match path.extension().and_then(OsStr::to_str) {
             Some("spk") => Self::open_single_file(path),
-            Some("000") => Self::open_split_squashed(path),
+            Some("000") => Self::open_split_squashed(path, key),
             None | Some(_) => Err(OpenError::UnknownFileType)?,
         }
     }
@@ -163,8 +168,8 @@ impl<'a> SPKFile<'a> {
         Self::parse(reader)
     }
 
-    pub fn open_split_squashed(path: &Path) -> Result<Self, OpenError> {
-        let spk_file_data = squashed::extract_spk_file(path)?;
+    pub fn open_split_squashed(path: &Path, key: Option<&[u8]>) -> Result<Self, OpenError> {
+        let spk_file_data = squashed::extract_spk_file(path, key)?;
         Self::parse(Cursor::new(spk_file_data))
     }
 

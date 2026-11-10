@@ -4,4 +4,5 @@ pub mod verify;
 pub use spk::SPKFile;
 
 mod chunks;
+mod luks;
 mod squashed;

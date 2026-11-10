@@ -6,6 +6,7 @@ use md5::digest::generic_array::GenericArray;
 pub enum PackageType {
     Spike1 = 1,
     Spike2 = 3,
+    Spike3 = 4,
     Game = 2,
 }
 
