@@ -175,10 +175,48 @@ impl<'a> SPKFile<'a> {
 
     #[allow(clippy::cast_possible_truncation)]
     pub fn read(&self, file: &FileInfo) -> Result<Vec<u8>, ReadError> {
-        let mut buf = vec![0; file.data_size as usize];
-        let mut reader = self.reader.lock().unwrap();
-        reader.seek(std::io::SeekFrom::Start(file.offset))?;
-        reader.read_exact(&mut buf)?;
+        let mut buf = Vec::with_capacity(file.data_size as usize);
+        std::io::Read::read_to_end(&mut self.file_reader(file), &mut buf)?;
         Ok(buf)
+    }
+
+    /// Returns a reader over the contents of `file`, for processing it incrementally.
+    ///
+    /// Each call to `read` holds the lock on the underlying reader only for that call,
+    /// so several files can be read concurrently.
+    #[must_use]
+    pub fn file_reader<'f>(&'f self, file: &FileInfo) -> FileReader<'f, 'a> {
+        FileReader {
+            spk: self,
+            offset: file.offset,
+            remaining: file.data_size,
+        }
+    }
+}
+
+/// A reader over the contents of a single file within an [`SPKFile`].
+pub struct FileReader<'f, 'a> {
+    spk: &'f SPKFile<'a>,
+    offset: u64,
+    remaining: u64,
+}
+
+impl std::io::Read for FileReader<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let len = usize::try_from(self.remaining).map_or(buf.len(), |r| r.min(buf.len()));
+        if len == 0 {
+            return Ok(0);
+        }
+
+        let mut reader = self.spk.reader.lock().unwrap();
+        reader.seek(std::io::SeekFrom::Start(self.offset))?;
+        let n = reader.read(&mut buf[..len])?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+
+        self.offset += n as u64;
+        self.remaining -= n as u64;
+        Ok(n)
     }
 }

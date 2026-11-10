@@ -1,3 +1,5 @@
+use std::io::Read as _;
+
 use anyhow::Context as _;
 use hmac::{self, Mac as _};
 use md5::Digest;
@@ -5,6 +7,9 @@ use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 use sha1;
 
 use crate::spk;
+
+/// How much of a file is read at a time while hashing it.
+const CHUNK_SIZE: usize = 1024 * 1024;
 
 #[derive(Debug)]
 struct VerificationResult {
@@ -16,13 +21,26 @@ fn verify_one_file(
     file: &spk::SPKFile,
     file_info: &spk::FileInfo,
 ) -> anyhow::Result<VerificationResult> {
-    let contents = file.read(file_info)?;
-
-    let md5_digest = md5::Md5::digest(&contents);
-    let md5_result = md5_digest == file_info.md5.into();
-
+    let mut md5 = md5::Md5::new();
     let mut sha1_hmac = hmac::Hmac::<sha1::Sha1>::new_from_slice(spk::HMAC_KEY)?;
-    sha1_hmac.update(&contents);
+
+    // Hash the file in chunks so that large files aren't held in memory, which
+    // adds up when many files are verified in parallel.
+    let mut reader = file.file_reader(file_info);
+    let mut buffer =
+        vec![0; CHUNK_SIZE.min(usize::try_from(file_info.data_size).unwrap_or(CHUNK_SIZE))];
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err.into()),
+        };
+        md5.update(&buffer[..n]);
+        sha1_hmac.update(&buffer[..n]);
+    }
+
+    let md5_result = md5.finalize() == file_info.md5.into();
     let sha1_hmac_digest = sha1_hmac.finalize().into_bytes();
     let sha1_hmac_result = sha1_hmac_digest == file_info.hmac.into();
 

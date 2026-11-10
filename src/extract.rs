@@ -50,7 +50,8 @@ pub fn extract(file: &mut spk::SPKFile, to: &Path) -> anyhow::Result<()> {
 
             std::fs::create_dir_all(parent)?;
 
-            std::fs::write(&output_path, file.read(file_info)?)?;
+            let mut output = std::fs::File::create(&output_path)?;
+            std::io::copy(&mut file.file_reader(file_info), &mut output)?;
             std::fs::set_permissions(
                 &output_path,
                 std::os::unix::fs::PermissionsExt::from_mode(u32::from(file_info.mode)),
