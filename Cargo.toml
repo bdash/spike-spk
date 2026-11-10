@@ -31,3 +31,6 @@ missing_panics_doc = { level = "allow" }
 similar_names = { level = "allow" }
 upper_case_acronyms = { level = "allow" }
 
+[dev-dependencies]
+tempfile = "3.27.0"
+

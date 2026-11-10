@@ -1,12 +1,14 @@
 use std::{
     ffi::OsStr,
-    io::{Cursor, Read as _},
+    io::{BufReader, Read as _},
     path::Path,
     result::Result,
 };
 
 use backhand::{FilesystemReader, InnerNode};
 use thiserror::Error;
+
+use crate::split::{SplitFile, SplitReader};
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -31,29 +33,21 @@ pub enum Error {
 }
 
 pub(crate) fn extract_spk_file(path: &Path, key: Option<&[u8]>) -> Result<Vec<u8>, Error> {
-    let pattern = format!("{}.*", path.with_extension("").to_str().unwrap());
-
-    let mut paths: Vec<_> = glob::glob(&pattern)?.filter_map(Result::ok).collect();
-    paths.sort();
-
-    let mut buffer: Vec<u8> = Vec::new();
-    for path in paths {
-        buffer.extend(std::fs::read(path)?);
-    }
+    let source = SplitFile::open(path)?;
 
     // Spike 3 updates wrap an ext4 file system in a LUKS2 container, while
     // earlier split updates use a plain SquashFS file system.
-    if crate::luks::is_luks(&buffer) {
+    if crate::luks::is_luks(&source)? {
         let key = key.ok_or(Error::KeyRequired)?;
-        let decrypted = crate::luks::decrypt(&buffer, key)?;
-        return extract_spk_from_ext4(decrypted);
+        let volume = crate::luks::Volume::open(source, key)?;
+        return extract_spk_from_ext4(volume);
     }
 
-    extract_spk_from_squashfs(&buffer)
+    extract_spk_from_squashfs(SplitReader::new(source))
 }
 
-fn extract_spk_from_ext4(image: Vec<u8>) -> Result<Vec<u8>, Error> {
-    let filesystem = ext4_view::Ext4::load(Box::new(image))?;
+fn extract_spk_from_ext4(volume: crate::luks::Volume) -> Result<Vec<u8>, Error> {
+    let filesystem = ext4_view::Ext4::load(Box::new(volume))?;
     for entry in filesystem.read_dir("/")? {
         let entry = entry?;
         if !entry.file_type()?.is_regular_file() {
@@ -72,10 +66,8 @@ fn extract_spk_from_ext4(image: Vec<u8>) -> Result<Vec<u8>, Error> {
     Err(Error::Ext4SPKFileNotFound)
 }
 
-fn extract_spk_from_squashfs(buffer: &[u8]) -> Result<Vec<u8>, Error> {
-    let mut reader = Cursor::new(buffer);
-
-    let filesystem = FilesystemReader::from_reader(&mut reader)?;
+fn extract_spk_from_squashfs(reader: SplitReader) -> Result<Vec<u8>, Error> {
+    let filesystem = FilesystemReader::from_reader(BufReader::new(reader))?;
     let Some(
         spk_file_node @ backhand::Node {
             inner: InnerNode::File(spk_file, ..),
@@ -101,4 +93,43 @@ fn extract_spk_from_squashfs(buffer: &[u8]) -> Result<Vec<u8>, Error> {
     spk_file_reader.read_to_end(&mut spk_file_contents)?;
 
     Ok(spk_file_contents)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use backhand::{FilesystemWriter, NodeHeader};
+
+    use super::*;
+
+    /// A `SquashFS` image split across several parts is read back as one file system.
+    #[test]
+    fn extracts_spk_from_split_squashfs() {
+        // Incompressible-ish contents, large enough to span several parts.
+        let contents: Vec<u8> = (0u32..300_000)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13).to_le_bytes()[0])
+            .collect();
+
+        let mut writer = FilesystemWriter::default();
+        writer
+            .push_file(
+                Cursor::new(contents.clone()),
+                "update.spk",
+                NodeHeader::default(),
+            )
+            .unwrap();
+        let mut image = Cursor::new(Vec::new());
+        writer.write(&mut image).unwrap();
+        let image = image.into_inner();
+
+        let dir = tempfile::tempdir().unwrap();
+        let part_size = image.len().div_ceil(3);
+        for (i, part) in image.chunks(part_size).enumerate() {
+            std::fs::write(dir.path().join(format!("update.spk.001.{i:03}")), part).unwrap();
+        }
+
+        let extracted = extract_spk_file(&dir.path().join("update.spk.001.000"), None).unwrap();
+        assert_eq!(extracted, contents);
+    }
 }
