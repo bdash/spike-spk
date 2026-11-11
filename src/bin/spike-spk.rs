@@ -9,7 +9,8 @@ use clap::Parser as _;
 ///
 /// Update files can be provided as the path to a single .spk file,
 /// the path to a directory containing the split update files (.spk.OOX.00{1,2,...}),
-/// or the path to the first of the spilt update files (.spk.OON.000).
+/// the path to the first of the spilt update files (.spk.OON.000),
+/// or the path to a .zip file containing either.
 #[derive(Debug, clap::Parser)]
 #[clap(version, about)]
 struct Args {
@@ -24,7 +25,8 @@ struct UpdateArgs {
     ///
     /// This can be the path to a single .spk file, the path to a directory
     /// containing the split update files (.spk.OOX.00{1,2,...}),
-    /// or the path to the first of the spilt update files (.spk.OON.000).
+    /// the path to the first of the spilt update files (.spk.OON.000),
+    /// or the path to a .zip file containing either.
     path: PathBuf,
 
     /// Key file used to unlock LUKS2 encrypted updates (Spike 3).
@@ -43,6 +45,9 @@ impl UpdateArgs {
             .transpose()
             .map_err(|err| anyhow::anyhow!("Failed to read key file: {err}"))?;
 
+        if spike_spk::InputKind::of(&self.path)? == spike_spk::InputKind::Zip {
+            eprintln!("Decompressing update from {}...", self.path.display());
+        }
         Ok(spike_spk::SPKFile::open_with_key(
             &self.path,
             key.as_deref(),

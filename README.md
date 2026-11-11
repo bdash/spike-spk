@@ -75,6 +75,19 @@ $ spike-spk verify --key-file spike3-luks-update.key ~/Downloads/star_wars_2025_
 
 Obtaining the key file is left as an exercise for the reader.
 
+## Zip files
+
+The path can also be a .zip file containing an update, either a single .spk
+file or a set of split update files:
+
+```
+$ spike-spk verify ~/Downloads/jurassic_park_le-1_15_0.spk.zip
+```
+
+Since the files within a .zip are compressed, the update is first decompressed
+to a temporary directory. This requires as much free disk space as the
+uncompressed update. The temporary directory will be removed when the tool exits.
+
 # The format
 
 ## Single file update format

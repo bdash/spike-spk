@@ -33,6 +33,8 @@ pub enum OpenError {
     UnknownFileType,
     #[error("Directory does not appear to contain a split SPK file")]
     DirectoryDoesNotContainSplitSPK,
+    #[error("Failed to open update in zip archive: {0}")]
+    Archive(#[from] crate::archive::Error),
 }
 
 #[derive(Error, Debug)]
@@ -49,6 +51,38 @@ impl<T> SeekableReader for T where T: std::io::Read + std::io::Seek + Send {}
 pub struct SPKFile<'a> {
     pub packages: Vec<Package>,
     reader: Arc<Mutex<dyn SeekableReader + 'a>>,
+    /// Holds files decompressed from a zip archive for as long as they may be read.
+    temp_dir: Option<tempfile::TempDir>,
+}
+
+/// The kinds of input that [`SPKFile::open`] accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    /// A single `.spk` file.
+    Single,
+    /// The first part (`.spk.NNN.000`) of an update split across several files.
+    SplitFirstPart,
+    /// A directory containing the parts of a split update.
+    SplitDirectory,
+    /// A `.zip` archive containing any of the above.
+    ///
+    /// Opening it decompresses the update to a temporary directory first.
+    Zip,
+}
+
+impl InputKind {
+    /// Determines how the update at `path` will be opened.
+    pub fn of(path: &Path) -> Result<Self, OpenError> {
+        if std::fs::metadata(path)?.is_dir() {
+            return Ok(Self::SplitDirectory);
+        }
+        match path.extension().and_then(OsStr::to_str) {
+            Some("spk") => Ok(Self::Single),
+            Some("000") => Ok(Self::SplitFirstPart),
+            Some("zip") => Ok(Self::Zip),
+            None | Some(_) => Err(OpenError::UnknownFileType),
+        }
+    }
 }
 
 impl std::fmt::Debug for SPKFile<'_> {
@@ -137,6 +171,7 @@ impl<'a> SPKFile<'a> {
         Ok(Self {
             packages,
             reader: Arc::new(Mutex::new(reader)),
+            temp_dir: None,
         })
     }
 
@@ -146,20 +181,33 @@ impl<'a> SPKFile<'a> {
 
     /// Opens an SPK file, using `key` to decrypt it if it is wrapped in a LUKS2 container.
     pub fn open_with_key(path: &Path, key: Option<&[u8]>) -> Result<Self, OpenError> {
-        if std::fs::metadata(path)?.is_dir() {
-            let paths = glob::glob(&format!("{}/*.000", path.display()))?;
-            let paths: Vec<_> = paths.filter_map(Result::ok).collect();
-            if paths.len() != 1 {
-                Err(OpenError::DirectoryDoesNotContainSplitSPK)?;
+        match InputKind::of(path)? {
+            InputKind::Single => Self::open_single_file(path),
+            InputKind::SplitFirstPart => Self::open_split_squashed(path, key),
+            InputKind::SplitDirectory => {
+                let paths = glob::glob(&format!("{}/*.000", path.display()))?;
+                let paths: Vec<_> = paths.filter_map(Result::ok).collect();
+                if paths.len() != 1 {
+                    Err(OpenError::DirectoryDoesNotContainSplitSPK)?;
+                }
+                Self::open_split_squashed(&paths[0], key)
             }
-            return Self::open_split_squashed(&paths[0], key);
+            InputKind::Zip => Self::open_zip(path, key),
         }
+    }
 
-        match path.extension().and_then(OsStr::to_str) {
-            Some("spk") => Self::open_single_file(path),
-            Some("000") => Self::open_split_squashed(path, key),
-            None | Some(_) => Err(OpenError::UnknownFileType)?,
-        }
+    /// Opens the update contained in a zip archive.
+    ///
+    /// The update's files are decompressed to a temporary directory, which needs as much
+    /// free space as the uncompressed update. The directory is removed when the returned
+    /// `SPKFile` is dropped.
+    pub fn open_zip(path: &Path, key: Option<&[u8]>) -> Result<Self, OpenError> {
+        let directory = tempfile::Builder::new().prefix("spike-spk-").tempdir()?;
+        let update_path = crate::archive::extract_update(path, directory.path())?;
+
+        let mut file = Self::open_with_key(&update_path, key)?;
+        file.temp_dir = Some(directory);
+        Ok(file)
     }
 
     pub fn open_single_file(path: &Path) -> Result<Self, OpenError> {
