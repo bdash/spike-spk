@@ -103,10 +103,7 @@ struct ExtractCommand {
 
 fn file_name_prefix(path: &Path) -> Option<&OsStr> {
     let file_name = path.file_name()?.to_str()?;
-    let i = match file_name[1..].find('.') {
-        Some(i) => i + 1,
-        None => return None,
-    };
+    let i = file_name[1..].find('.')? + 1;
     Some(file_name[..i].as_ref())
 }
 

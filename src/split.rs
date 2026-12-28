@@ -5,9 +5,32 @@
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::FileExt as _,
     path::Path,
 };
+
+#[cfg(unix)]
+fn read_file_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Unlike on Unix, this moves the file's cursor. Callers must not rely on its position.
+#[cfg(windows)]
+fn read_file_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt as _;
+
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
 
 struct Part {
     file: File,
@@ -62,7 +85,7 @@ impl SplitFile {
             let offset_in_part = offset - part.start;
             let available = part.len - offset_in_part;
             let n = usize::try_from(available).map_or(buf.len(), |a| a.min(buf.len()));
-            part.file.read_exact_at(&mut buf[..n], offset_in_part)?;
+            read_file_exact_at(&part.file, &mut buf[..n], offset_in_part)?;
             buf = &mut buf[n..];
             offset += n as u64;
         }

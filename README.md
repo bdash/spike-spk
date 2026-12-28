@@ -64,6 +64,10 @@ Verification takes 5-10 seconds, depending on the size of the update file.
 Extraction takes a few seconds longer since it verifies the files before writing
 them to disk.
 
+## Windows
+
+File permissions are not preserved when extracting on Windows.
+
 ## Spike 3 updates
 
 Spike 3 split updates are encrypted. Opening them requires the LUKS key file
